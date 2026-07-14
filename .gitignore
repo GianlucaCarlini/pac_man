@@ -1,0 +1,94 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual Environment
+gym/
+venv/
+env/
+ENV/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# Jupyter Notebook
+.ipynb_checkpoints
+
+# Logs and Training Artifacts
+logs/
+runs/
+checkpoints/
+slurm_logs/
+*.log
+
+# SLURM
+*.out
+*.err
+slurm-*/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment variables
+.env
+.env.local
+
+# PyTorch
+*.pt
+*.pth
+*.onnx
+
+# TensorBoard
+events.out.tfevents.*
+
+# Profiling
+*.prof
+.cprofile
+
+# Coverage
+htmlcov/
+.coverage
+.coverage.*
+.coveragerc
+
+# Documentation
+docs/_build/
+
+# Package manager
+poetry.lock
+Pipfile.lock
+
+# Testing
+.pytest_cache/
+.tox/
+nosetests.xml
+coverage.xml
+
+# Misc
+*.bak
+*.tmp
+.cache/
