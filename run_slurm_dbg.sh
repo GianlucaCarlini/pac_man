@@ -40,7 +40,7 @@ echo "Config: configs/dqn_baseline.json"
 echo "Run ID will be generated automatically"
 echo ""
 
-python train.py --config configs/dqn_baseline.json
+python train_from_config.py --config configs_yaml/dqn_baseline.yaml
 
 # Capture exit code
 EXIT_CODE=$?

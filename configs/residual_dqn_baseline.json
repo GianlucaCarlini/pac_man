@@ -14,13 +14,15 @@
   "model": {
     "embed_dim": 32,
     "channel_multipliers": [1, 2, 4, 8],
+    "blocks": [2, 2, 2, 2],
+    "dropout": 0.1,
     "kernel_size": 3
   },
   "training": {
-    "num_episodes": 256,
+    "num_episodes": 512,
     "batch_size": 64,
     "min_experiences": 8192,
-    "buffer_size": 16384,
+    "buffer_size": 64000,
     "gamma": 0.99,
     "epsilon_start": 1.0,
     "epsilon_decay": 0.9995,

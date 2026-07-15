@@ -12,7 +12,7 @@
     "frame_stack": 4
   },
   "model": {
-    "embed_dim": 32,
+    "embed_dim": 16,
     "channel_multipliers": [1, 2, 4, 8],
     "kernel_size": 3
   },
@@ -34,7 +34,7 @@
     "gradient_clip": 10.0,
     "loss_clip": 10.0,
     "huber_delta": 1.0,
-    "target_update_tau": 0.01,
+    "target_update_tau": 0.001,
     "log_interval": 10
   },
   "paths": {
