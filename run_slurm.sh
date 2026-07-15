@@ -34,9 +34,13 @@ mkdir -p checkpoints
 mkdir -p runs
 mkdir -p slurm_logs
 
-# Run the training script
+# Run the training script with config
 echo "Starting Pac-Man DQN training..."
-python pac_man.py 
+echo "Config: configs/dqn_baseline.json"
+echo "Run ID will be generated automatically"
+echo ""
+
+python train.py --config configs/dqn_baseline.json
 
 # Capture exit code
 EXIT_CODE=$?

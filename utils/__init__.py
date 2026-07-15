@@ -11,9 +11,22 @@ def pre_process_frame(
     x_crop: list = None,
     out_x: int = 84,
     out_y: int = 84,
+    normalize: bool = False,
 ):
     """
-    converts raw atari RGB frame to grayscale and resizes it to 84x84
+    Converts raw Atari RGB frame to grayscale and resizes it.
+
+    Args:
+        frame: Raw RGB frame from environment
+        y_crop: Vertical crop range [start, end]
+        x_crop: Horizontal crop range [start, end]
+        out_x: Output width
+        out_y: Output height
+        normalize: If True, divide by 255 to get [0,1] float32.
+                   If False, keep as uint8 [0,255] for memory efficiency.
+
+    Returns:
+        torch.tensor: Processed frame (uint8 or float32 depending on normalize)
     """
     frame = cv2.cvtColor(frame, cv2.COLOR_RGB2GRAY)
 
@@ -25,30 +38,79 @@ def pre_process_frame(
 
     resized = cv2.resize(frame, (out_x, out_y))
 
-    normalized = resized / 255.0
-    return torch.tensor(normalized, dtype=torch.float32)
+    if normalize:
+        # Convert to float32 [0, 1] - use this only when feeding to model
+        normalized = resized / 255.0
+        return torch.tensor(normalized, dtype=torch.float32)
+    else:
+        # Keep as uint8 [0, 255] - use this for buffer storage (4x memory savings!)
+        return torch.tensor(resized, dtype=torch.uint8)
 
 
 class ReplayBuffer:
     def __init__(self, max_size, device="cpu"):
         self.buffer = deque(maxlen=max_size)
         self.device = device
+        self.cpu_device = torch.device("cpu")
+        self.max_size = max_size
+        # Track memory usage
+        self.bytes_per_experience = None
 
     def add(self, experience):
-        self.buffer.append(experience)
+        """
+        Store experience with uint8 on CPU for memory efficiency.
+        Expects states to already be uint8 [0-255] tensors.
+        """
+        state_stack, action, reward, next_state_stack, done = experience
+
+        state_stack = state_stack.detach().cpu().clone()
+        next_state_stack = next_state_stack.detach().cpu().clone()
+
+        # Calculate memory per experience (only once)
+        if self.bytes_per_experience is None:
+            self.bytes_per_experience = state_stack.nbytes + next_state_stack.nbytes
+
+        self.buffer.append((state_stack, action, reward, next_state_stack, done))
+
+    def get_memory_usage_mb(self):
+        """Return current buffer memory usage in MB."""
+        if len(self.buffer) == 0 or self.bytes_per_experience is None:
+            return 0.0
+        total_bytes = len(self.buffer) * self.bytes_per_experience
+        return total_bytes / (1024 * 1024)
+
+    def log_memory_usage(self, logger=None):
+        """Log buffer memory usage."""
+        memory_mb = self.get_memory_usage_mb()
+        msg = f"Replay Buffer: {len(self.buffer)}/{self.max_size} experiences, {memory_mb:.2f} MB"
+        if logger:
+            logger.info(msg)
+        else:
+            print(msg)
+        return memory_mb
 
     def sample(self, batch_size):
+        """
+        Sample batch and convert uint8 [0-255] to float32 [0-1] on the fly.
+        Only the sampled batch is converted and moved to GPU.
+        """
         batch = random.sample(self.buffer, batch_size)
         states, actions, rewards, next_states, dones = zip(*batch)
-        states = torch.tensor(np.array(states), dtype=torch.float32).to(self.device)
-        actions = torch.tensor(actions, dtype=torch.int64).to(self.device)
-        rewards = torch.tensor(rewards, dtype=torch.float32).to(self.device)
-        next_states = torch.tensor(np.array(next_states), dtype=torch.float32).to(
-            self.device
-        )
-        dones = torch.tensor(dones, dtype=torch.float32).to(self.device)
 
-        return states, actions, rewards, next_states, dones
+        states = torch.stack(states, dim=0).to(dtype=torch.float32) / 255.0
+        actions = torch.tensor(actions, dtype=torch.int64)
+        rewards = torch.tensor(rewards, dtype=torch.float32)
+        next_states = torch.stack(next_states, dim=0).to(dtype=torch.float32) / 255.0
+        dones = torch.tensor(dones, dtype=torch.float32)
+
+        # Move to GPU only when needed
+        return (
+            states.to(self.device),
+            actions.to(self.device),
+            rewards.to(self.device),
+            next_states.to(self.device),
+            dones.to(self.device),
+        )
 
     def __len__(self):
         return len(self.buffer)

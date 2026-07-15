@@ -177,6 +177,9 @@ def collect_experience(
                     writer.add_scalar(
                         "Gradients/total_norm", total_grad_norm, total_steps
                     )
+                    # Track learning rate
+                    current_lr = optimizer.param_groups[0]["lr"]
+                    writer.add_scalar("Training/learning_rate", current_lr, total_steps)
 
             epsilon = max(0.05, epsilon * epsilon_decay)
 
@@ -278,12 +281,14 @@ if __name__ == "__main__":
 
     action_space = env.action_space.n
 
-    replay_buffer = ReplayBuffer(max_size=8192, device=device)
+    replay_buffer = ReplayBuffer(max_size=4096, device=device)
 
-    model = DQN(input_shape=(4, 84, 84), num_actions=action_space, embed_dim=64)
+    model = DQN(input_shape=(4, 128, 128), num_actions=action_space, embed_dim=64)
     model.to(device)
 
-    target_model = DQN(input_shape=(4, 84, 84), num_actions=action_space, embed_dim=64)
+    target_model = DQN(
+        input_shape=(4, 128, 128), num_actions=action_space, embed_dim=64
+    )
     target_model.load_state_dict(model.state_dict())
     target_model.eval()
     target_model.to(device)

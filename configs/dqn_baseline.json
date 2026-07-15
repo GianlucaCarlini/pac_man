@@ -1,0 +1,46 @@
+{
+  "experiment": {
+    "name": "dqn_baseline",
+    "seed": 42,
+    "device": "cuda"
+  },
+  "environment": {
+    "env_name": "ALE/MsPacman-v5",
+    "frameskip": 4,
+    "repeat_action_probability": 0.25,
+    "frame_size": 128,
+    "frame_stack": 4
+  },
+  "model": {
+    "embed_dim": 32,
+    "channel_multipliers": [1, 2, 4, 8],
+    "kernel_size": 3
+  },
+  "training": {
+    "num_episodes": 256,
+    "batch_size": 32,
+    "min_experiences": 4096,
+    "buffer_size": 32000,
+    "gamma": 0.99,
+    "epsilon_start": 1.0,
+    "epsilon_decay": 0.9995,
+    "epsilon_min": 0.05,
+    "learning_rate": 0.0001,
+    "scheduler": {
+      "type": "cosine",
+      "t_max_multiplier": 1000,
+      "eta_min": 1e-5
+    },
+    "gradient_clip": 10.0,
+    "loss_clip": 10.0,
+    "huber_delta": 1.0,
+    "target_update_tau": 0.01,
+    "log_interval": 10
+  },
+  "paths": {
+    "log_dir": "logs",
+    "checkpoint_dir": "checkpoints",
+    "runs_dir": "runs",
+    "slurm_logs_dir": "slurm_logs"
+  }
+}

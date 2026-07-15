@@ -44,6 +44,14 @@ checkpoints/
 slurm_logs/
 *.log
 
+# Keep config templates, ignore run-specific configs
+!configs/*.json
+!configs/README.md
+
+# Markdown files - ignore all except README.md
+*.md
+!README.md
+
 # SLURM
 *.out
 *.err
