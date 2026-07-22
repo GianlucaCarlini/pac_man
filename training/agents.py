@@ -11,6 +11,7 @@ from torch.utils.tensorboard import SummaryWriter
 from utils import pre_process_frame
 import copy
 import ale_py
+from torch.utils.tensorboard.summary import hparams
 import gymnasium as gym
 
 gym.register_envs(ale_py)
@@ -28,9 +29,9 @@ class DQAgent:
         env,
         replay_buffer,
         model,
+        loss,
         optimizer,
         device,
-        scheduler,
         log_dir,
         checkpoint_dir,
         run_dir,
@@ -38,25 +39,29 @@ class DQAgent:
         batch_size,
         min_experiences,
         epsilon_start,
-        epsilon_decay,
         epsilon_min,
         gamma,
-        gradient_clip,
-        loss_clip,
-        huber_delta,
         target_update_tau,
         log_interval,
         frame_size,
         frame_stack,
+        epsilon_decay=None,
+        classes=None,
+        clip_reward=True,
+        scheduler=None,
+        loss_clip=None,
+        gradient_clip=None,
     ):
         self.env = env
         self.replay_buffer = replay_buffer
-        self.num_actions = env.action_space.n
         self.device = device
+        self.classes = classes
+        self.num_actions = env.action_space.n
         self.model = model(num_actions=self.num_actions).to(self.device)
+        self.loss = loss.to(self.device)
 
         self.optimizer = optimizer(self.model.parameters())
-        self.scheduler = scheduler(self.optimizer)
+        self.scheduler = scheduler(self.optimizer) if scheduler else None
 
         # Create directories for logs and checkpoints
         self.log_dir = log_dir
@@ -67,16 +72,20 @@ class DQAgent:
         self.batch_size = batch_size
         self.min_experiences = min_experiences
         self.epsilon = epsilon_start
-        self.epsilon_decay = epsilon_decay
         self.epsilon_min = epsilon_min
         self.gamma = gamma
         self.gradient_clip = gradient_clip
         self.loss_clip = loss_clip
-        self.huber_delta = huber_delta
         self.target_update_tau = target_update_tau
         self.log_interval = log_interval
         self.frame_size = frame_size
         self.frame_stack = frame_stack
+        self.clip_reward = clip_reward
+
+        if epsilon_decay is not None:
+            self.epsilon_decay = epsilon_decay
+        else:
+            self.epsilon_decay = (1.0 - self.epsilon_min) / self.min_experiences
 
         self.target_model = copy.deepcopy(self.model).to(self.device)
         # 2. Freeze its gradients (target networks shouldn't calculate gradients!)
@@ -106,9 +115,11 @@ class DQAgent:
         self.epsilons = []
         self.best_reward = float("-inf")
 
+        self._calculate_model_parameters()
+
     def _write_hparams(self):
-        """Write hyperparameters to TensorBoard."""
-        hparams = {
+        """Write hyperparameters directly to the run's main log directory."""
+        hparam_dict = {
             "batch_size": self.batch_size,
             "min_experiences": self.min_experiences,
             "epsilon_start": self.epsilon,
@@ -118,7 +129,15 @@ class DQAgent:
             "frame_size": self.frame_size,
             "buffer_size": self.replay_buffer.max_size,
         }
-        self.writer.add_hparams(hparams, {})
+
+        # Pass your hparams and an empty metrics dict
+        metric_dict = {"Reward/episode": 0.0}
+        exp, ssi, sei = hparams(hparam_dict, metric_dict)
+
+        # Write them directly to the main file writer
+        self.writer.file_writer.add_summary(exp)
+        self.writer.file_writer.add_summary(ssi)
+        self.writer.file_writer.add_summary(sei)
 
     def train(self):
         """
@@ -166,6 +185,29 @@ class DQAgent:
             f"Expected buffer memory: {expected_buffer_mb:.2f} MB "
             f"(buffer_size={buffer_size}, frame_size={self.frame_size}, stack={self.frame_stack})"
         )
+
+    def _clip_reward(self, reward):
+        """Clip rewards to the range [-1, 1]."""
+        return np.clip(reward, -1.0, 1.0)
+
+    def _choose_action(self, state_stack, epsilon):
+        """Choose an action using epsilon-greedy strategy."""
+        if np.random.rand() < epsilon:
+            return self.env.action_space.sample()
+        else:
+            with torch.no_grad():
+                state_tensor = state_stack.unsqueeze(0).float().to(self.device) / 255.0
+
+                logits = self.model(state_tensor)
+                if self.classes is not None:
+                    probs = torch.softmax(logits, dim=-1)
+
+                    expected_q_values = torch.sum(probs * self.loss.bin_centers, dim=-1)
+                    action = torch.argmax(expected_q_values, dim=-1).item()
+                else:
+                    action = torch.argmax(logits, dim=-1).item()
+
+            return action
 
     def _run_episode(self, episode):
         """Run a single training episode."""
@@ -216,17 +258,19 @@ class DQAgent:
 
     def _step(self, state_stack):
         """Execute a single training step."""
-        network_input = state_stack.unsqueeze(0).to(self.device)
-        network_input = network_input.float() / 255.0
 
         # Epsilon-greedy action selection
         if np.random.rand() < self.epsilon:
             action = self.env.action_space.sample()
         else:
-            action = self.model(network_input).argmax().item()
+            action = self._choose_action(state_stack, self.epsilon)
 
         # Environment step
         next_state, reward, terminated, truncated, _ = self.env.step(action)
+
+        if self.clip_reward:
+            reward = self._clip_reward(reward)
+
         done = terminated or truncated
 
         next_state = pre_process_frame(
@@ -264,41 +308,85 @@ class DQAgent:
             self._train_step()
 
         # Decay epsilon
-        self.epsilon = max(self.epsilon_min, self.epsilon * self.epsilon_decay)
+        self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
 
         return next_state_stack, done, reward
 
     def _train_step(self):
         """Perform a single training update."""
+
+        # TODO: rewrite the train_step to use the new loss function and handle the classes parameter correctly.
         states, actions, rewards, next_states, dones = self.replay_buffer.sample(
             self.batch_size
         )
 
-        # Compute current Q values
-        current_q_values = self.model(states).gather(1, actions.unsqueeze(1)).squeeze(1)
+        actions = actions.view(-1, 1)
+        dones = dones.view(-1)
+        rewards = rewards.view(-1)
 
-        # Compute target Q values
-        with torch.no_grad():
-            next_q_values = self.target_model(next_states).max(1)[0]
-            target_q_values = rewards + (self.gamma * next_q_values * (1 - dones))
+        if self.classes is None:
+            # Compute current Q values
+            current_q_values = (
+                self.model(states).gather(1, actions.unsqueeze(1)).squeeze(1)
+            )
 
-        # Compute Huber loss
-        loss = torch.nn.functional.huber_loss(
-            current_q_values, target_q_values, delta=self.huber_delta
-        )
+            # Compute target Q values
+            with torch.no_grad():
+                next_q_values = self.target_model(next_states).max(1)[0]
+                target_q_values = rewards + (self.gamma * next_q_values * (1 - dones))
+
+            loss = self.loss(current_q_values, target_q_values)
+
+        else:
+            all_logits = self.model(
+                states
+            )  # shape: (batch_size, num_actions, num_classes)
+
+            action_indices = actions.unsqueeze(-1).expand(
+                -1, -1, self.classes
+            )  # shape: (batch_size, 1, num_classes)
+
+            selected_logits = all_logits.gather(1, action_indices).squeeze(
+                1
+            )  # shape: (batch_size, num_classes)
+
+            with torch.no_grad():
+                next_logits = self.target_model(
+                    next_states
+                )  # shape: (batch_size, num_actions, num_classes)
+
+                next_probs = torch.softmax(
+                    next_logits, dim=-1
+                )  # shape: (batch_size, num_actions, num_classes)
+
+                expected_next_q_values = torch.sum(
+                    next_probs * self.loss.bin_centers, dim=-1
+                )  # shape: (batch_size, num_actions)
+
+                max_expected_next_q_values = expected_next_q_values.max(1)[
+                    0
+                ]  # shape: (batch_size)
+
+                target_q_values = rewards + (
+                    self.gamma * max_expected_next_q_values * (1 - dones)
+                )  # shape: (batch_size)
+
+            loss = self.loss(selected_logits, target_q_values)
 
         # Clip loss value
         loss_value = loss.item()
-        loss_value = np.clip(loss_value, 0.0, self.loss_clip)
+        if self.loss_clip is not None:
+            loss_value = np.clip(loss_value, 0.0, self.loss_clip)
 
         # Backward pass
         self.optimizer.zero_grad()
         loss.backward()
 
         # Gradient clipping
-        torch.nn.utils.clip_grad_norm_(
-            self.model.parameters(), max_norm=self.gradient_clip
-        )
+        if self.gradient_clip is not None:
+            torch.nn.utils.clip_grad_norm_(
+                self.model.parameters(), max_norm=self.gradient_clip
+            )
 
         self.optimizer.step()
         if self.scheduler is not None:
@@ -395,6 +483,14 @@ class DQAgent:
             f"  Average loss (last 100 steps): {np.mean(self.losses[-100:]):.4f}"
         )
         self.logger.info("=" * 50)
+
+    def _calculate_model_parameters(self):
+        """Calculate and log the total number of trainable parameters in the model."""
+        total_params = sum(
+            p.numel() for p in self.model.parameters() if p.requires_grad
+        )
+        self.logger.info(f"Total trainable parameters in the model: {total_params}")
+        return total_params
 
     def _write_final_summary(self):
         """Write final summary to TensorBoard."""

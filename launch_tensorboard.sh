@@ -8,6 +8,8 @@
 # Activate virtual environment
 source gym/bin/activate
 
+PORT=6007
+
 # Check if user specified a run
 if [ -n "$1" ]; then
     # User specified a run name
@@ -50,13 +52,13 @@ if [ -f "$SELECTED_RUN/config.json" ]; then
     echo ""
 fi
 
-echo "Starting TensorBoard on port 6006..."
+echo "Starting TensorBoard on port $PORT..."
 echo ""
 echo "From your LOCAL machine, create SSH tunnel:"
-echo "  ssh -L 6006:localhost:6006 your_username@$(hostname)"
+echo "  ssh -L $PORT:localhost:$PORT your_username@$(hostname)"
 echo ""
 echo "Then open in browser:"
-echo "  http://localhost:6006"
+echo "  http://localhost:$PORT"
 echo ""
 echo "To view a different run:"
 echo "  ./launch_tensorboard.sh <run_id>"
@@ -69,4 +71,4 @@ echo "=========================================="
 echo ""
 
 # Start TensorBoard
-tensorboard --logdir=$SELECTED_RUN --host=localhost --port=6006
+tensorboard --logdir=$SELECTED_RUN --host=localhost --port=$PORT

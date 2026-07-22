@@ -1,5 +1,6 @@
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class ResidualBlock(nn.Module):
@@ -137,11 +138,84 @@ class ResidualLayer(nn.Module):
         return x
 
 
+class SpatialAttentionPooling(nn.Module):
+    def __init__(self, channels):
+        super(SpatialAttentionPooling, self).__init__()
+        self.channels = channels
+
+        # initialize our query vector
+        self.query = nn.Parameter(torch.zeros(1, channels), requires_grad=True)
+        nn.init.normal_(self.query, std=(1.0 / (channels**0.5)))
+
+        self.k_proj = nn.Linear(channels, channels)
+        self.v_proj = nn.Linear(channels, channels)
+
+        self.out_proj = nn.Linear(channels, channels)
+
+    def forward(self, x):
+
+        B, C, H, W = x.shape
+
+        N = H * W
+
+        flat_x = x.view(B, C, N).permute(0, 2, 1)  # (B, N, C)
+
+        k = self.k_proj(flat_x)  # (B, N, C)
+        v = self.v_proj(flat_x)  # (B, N, C)
+
+        q = self.query.expand(B, -1, -1)  # (B, 1, C)
+
+        attn_weights = torch.bmm(q, k.transpose(1, 2)) / (C**0.5)  # (B, 1, N)
+        attn_weights = F.softmax(attn_weights, dim=-1)  # (B, 1, N)
+
+        pooled = torch.bmm(attn_weights, v)  # (B, 1, C)
+        pooled = self.out_proj(pooled)  # (B, 1, C)
+
+        return pooled
+
+
+class SpatialMHAPooling(nn.Module):
+    def __init__(self, channels, num_heads=4):
+        super(SpatialMHAPooling, self).__init__()
+        self.channels = channels
+        self.num_heads = num_heads
+
+        # initialize our query vector
+        self.query = nn.Parameter(torch.zeros(1, channels), requires_grad=True)
+        nn.init.normal_(self.query, std=(1.0 / (channels**0.5)))
+
+        self.mha = nn.MultiheadAttention(
+            embed_dim=channels,
+            num_heads=num_heads,
+            batch_first=True,
+        )
+
+        self.out_proj = nn.Linear(channels, channels)
+
+    def forward(self, x):
+
+        B, C, H, W = x.shape
+
+        N = H * W
+
+        flat_x = x.view(B, C, N).permute(0, 2, 1)  # (B, N, C)
+
+        q = self.query.expand(B, -1, -1)  # (B, 1, C)
+
+        attn_output, _ = self.mha(query=q, key=flat_x, value=flat_x)
+
+        pooled = attn_output.squeeze(1)  # (B, C)
+
+        pooled = self.out_proj(pooled)  # (B, C)
+
+        return pooled
+
+
 class Downsample(nn.Module):
     def __init__(
         self, in_channels, out_channels, downsample_factor, *args, **kwargs
     ) -> None:
-        """Downsampling block. PixelUnshuffle followed by a 1x1 convolution.
+        """Downsampling block.
 
         Args:
             in_channels (int): Number of input channels.
@@ -155,16 +229,41 @@ class Downsample(nn.Module):
         self.downsample_factor = downsample_factor
 
         self.conv = nn.Conv2d(
-            in_channels=in_channels * downsample_factor**2,
+            in_channels=in_channels,
             out_channels=out_channels,
-            kernel_size=1,
-            stride=1,
+            kernel_size=downsample_factor,
+            stride=downsample_factor,
             padding=0,
         )
-        self.downsample = nn.PixelUnshuffle(downscale_factor=downsample_factor)
 
     def forward(self, x):
-        x = self.downsample(x)
         x = self.conv(x)
 
         return x
+
+
+class RandomShiftsAug(nn.Module):
+    def __init__(self, pad):
+        super().__init__()
+        self.pad = pad
+
+    def forward(self, x):
+        n, c, h, w = x.size()
+        assert h == w
+        padding = tuple([self.pad] * 4)
+        x = F.pad(x, padding, "replicate")
+        eps = 1.0 / (h + 2 * self.pad)
+        arange = torch.linspace(
+            -1.0 + eps, 1.0 - eps, h + 2 * self.pad, device=x.device, dtype=x.dtype
+        )[:h]
+        arange = arange.unsqueeze(0).repeat(h, 1).unsqueeze(2)
+        base_grid = torch.cat([arange, arange.transpose(1, 0)], dim=2)
+        base_grid = base_grid.unsqueeze(0).repeat(n, 1, 1, 1)
+
+        shift = torch.randint(
+            0, 2 * self.pad + 1, size=(n, 1, 1, 2), device=x.device, dtype=x.dtype
+        )
+        shift *= 2.0 / (h + 2 * self.pad)
+
+        grid = base_grid + shift
+        return F.grid_sample(x, grid, padding_mode="zeros", align_corners=False)

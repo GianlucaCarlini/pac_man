@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from modules.blocks import ResidualBlock, ResidualLayer, Downsample
+from modules.blocks import ResidualBlock, ResidualLayer, Downsample, SpatialMHAPooling
 
 
 class DQN(nn.Module):
@@ -63,8 +63,9 @@ class DQN(nn.Module):
 class ResidualDQN(nn.Module):
     def __init__(
         self,
-        input_channels,
+        input_shape,
         num_actions,
+        classes=None,
         embed_dim=32,
         channel_multipliers=[1, 2, 4, 8],
         kernel_size=3,
@@ -75,8 +76,10 @@ class ResidualDQN(nn.Module):
         **kwargs,
     ):
         super(ResidualDQN, self).__init__()
-        self.input_channels = input_channels
+        self.input_shape = input_shape
+        self.input_channels = self.input_shape[0]
         self.num_actions = num_actions
+        self.classes = classes
         self.embed_dim = embed_dim
         self.channel_multipliers = channel_multipliers
         self.kernel_size = kernel_size
@@ -84,8 +87,8 @@ class ResidualDQN(nn.Module):
         self.final_activation = final_activation
         self.dropout = dropout
 
-        self.stem_conv = nn.Conv2d(
-            in_channels=input_channels,
+        self.initial_conv = nn.Conv2d(
+            in_channels=self.input_channels,
             out_channels=embed_dim,
             kernel_size=2,
             stride=2,
@@ -94,12 +97,23 @@ class ResidualDQN(nn.Module):
 
         self.residual_layers = nn.ModuleList()
 
-        for i, blocks in enumerate(self.blocks):
+        for i, num_blocks in enumerate(self.blocks):
             in_channels = self.embed_dim * self.channel_multipliers[i]
+            is_last_layer = i == len(self.blocks) - 1
             out_channels = (
                 self.embed_dim * self.channel_multipliers[i + 1]
                 if i < len(self.channel_multipliers) - 1
                 else self.embed_dim * self.channel_multipliers[i]
+            )
+
+            downsample_layer = (
+                nn.Identity()
+                if is_last_layer
+                else Downsample(
+                    in_channels=in_channels,
+                    out_channels=out_channels,
+                    downsample_factor=2,
+                )
             )
 
             self.residual_layers.append(
@@ -108,34 +122,50 @@ class ResidualDQN(nn.Module):
                         ResidualLayer(
                             in_channels=in_channels,
                             out_channels=in_channels,
-                            num_blocks=blocks,
+                            num_blocks=num_blocks,
                             kernel_size=self.kernel_size,
                             dropout=self.dropout,
                             *args,
                             **kwargs,
                         ),
-                        Downsample(
-                            in_channels=in_channels,
-                            out_channels=out_channels,
-                            downsample_factor=2,
-                        ),
+                        downsample_layer,
                     ]
                 )
             )
 
-        self.head = nn.Linear(
-            self.embed_dim * self.channel_multipliers[-1], self.num_actions
-        )
+        final_shape_w = input_shape[1] // (2 ** len(channel_multipliers))
+        final_shape_h = input_shape[2] // (2 ** len(channel_multipliers))
+
+        # self.attention_pool = SpatialMHAPooling(channels=out_channels, num_heads=8)
+
+        if self.classes is not None:
+            self.out_neurons = self.classes * self.num_actions
+        else:
+            self.out_neurons = self.num_actions
+
+        self.pre_head = nn.Linear(out_channels * final_shape_w * final_shape_h, 512)
+
+        self.head = nn.Linear(512, self.out_neurons)
 
     def forward(self, x):
-        x = self.stem_conv(x)
+        x = self.initial_conv(x)
+        x = F.relu(x)
 
         for residual_layer, downsample in self.residual_layers:
             x = residual_layer(x)
             x = downsample(x)
 
-        x = torch.mean(x, dim=[2, 3])  # Global average pooling
+        # x = self.attention_pool(x)
+
         x = x.view(x.size(0), -1)  # Flatten
+
+        x = self.pre_head(x)
+        x = F.relu(x)
         x = self.head(x)
+
+        if self.classes is not None:
+            # Reshape to (batch_size, num_actions, classes)
+            x = x.view(x.size(0), self.num_actions, self.classes)
+
         x = self.final_activation(x)
         return x

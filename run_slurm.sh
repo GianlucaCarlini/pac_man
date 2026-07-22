@@ -8,9 +8,19 @@
 #SBATCH --gres=gpu:1                   # Number of GPUs (set to 0 for CPU-only)
 #SBATCH --mem=64G                      # Total memory (RAM) - increased to avoid OOM
 #SBATCH --qos=normal                # Quality of Service (QoS)
-#SBATCH --time=01:00:00                # Time limit (HH:MM:SS)
+#SBATCH --time=04:30:00                # Time limit (HH:MM:SS)
 #SBATCH --output=slurm_logs/slurm_%j.out     # Standard output log (%j = job ID)
 #SBATCH --error=slurm_logs/slurm_%j.err      # Error log (%j = job ID)
+
+# Check if config path is provided
+if [ -z "$1" ]; then
+    echo "Error: Config path is required"
+    echo "Usage: sbatch run_slurm.sh <config_path>"
+    echo "Example: sbatch run_slurm.sh configs/dqn_baseline.json"
+    exit 1
+fi
+
+CONFIG_PATH="$1"
 
 # Display job information
 echo "Job ID: $SLURM_JOB_ID"
@@ -18,6 +28,7 @@ echo "Job Name: $SLURM_JOB_NAME"
 echo "Node: $SLURM_NODELIST"
 echo "GPUs: $CUDA_VISIBLE_DEVICES"
 echo "Start Time: $(date)"
+echo "Config: $CONFIG_PATH"
 
 # Activate virtual environment
 echo "Activating virtual environment..."
@@ -36,11 +47,10 @@ mkdir -p slurm_logs
 
 # Run the training script with config
 echo "Starting Pac-Man DQN training..."
-echo "Config: configs/dqn_baseline.json"
 echo "Run ID will be generated automatically"
 echo ""
 
-python train.py --config configs/dqn_baseline.json
+python train_from_config.py --config "$CONFIG_PATH"
 
 # Capture exit code
 EXIT_CODE=$?

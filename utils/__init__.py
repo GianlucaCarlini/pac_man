@@ -3,6 +3,30 @@ import cv2
 import torch
 import random
 from collections import deque
+import os
+
+
+def get_next_run_number(base_dir):
+    """
+    Get the next run number for a given experiment directory.
+
+    Args:
+        base_dir: Base directory path (e.g., 'logs/dqn_baseline')
+
+    Returns:
+        int: Next run number (starts from 1)
+    """
+    os.makedirs(base_dir, exist_ok=True)
+    existing_runs = [d for d in os.listdir(base_dir) if d.startswith("run-")]
+    if not existing_runs:
+        return 1
+    numbers = []
+    for d in existing_runs:
+        try:
+            numbers.append(int(d.split("-")[1]))
+        except (ValueError, IndexError):
+            continue
+    return max(numbers) + 1 if numbers else 1
 
 
 def pre_process_frame(
