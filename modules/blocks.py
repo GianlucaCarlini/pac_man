@@ -175,22 +175,33 @@ class SpatialAttentionPooling(nn.Module):
 
 
 class SpatialMHAPooling(nn.Module):
-    def __init__(self, channels, num_heads=4):
+    def __init__(self, channels, out_channels=None, num_heads=4, classes=None):
         super(SpatialMHAPooling, self).__init__()
         self.channels = channels
+        if out_channels is not None:
+            self.out_channels = out_channels
+        else:
+            self.out_channels = channels
         self.num_heads = num_heads
 
+        if classes is not None:
+            self.classes = classes
+        else:
+            self.classes = 1
+
         # initialize our query vector
-        self.query = nn.Parameter(torch.zeros(1, channels), requires_grad=True)
-        nn.init.normal_(self.query, std=(1.0 / (channels**0.5)))
+        self.query = nn.Parameter(
+            torch.zeros(self.classes, self.channels), requires_grad=True
+        )
+        nn.init.normal_(self.query, std=(1.0 / (self.channels**0.5)))
 
         self.mha = nn.MultiheadAttention(
-            embed_dim=channels,
+            embed_dim=self.channels,
             num_heads=num_heads,
             batch_first=True,
         )
 
-        self.out_proj = nn.Linear(channels, channels)
+        self.out_proj = nn.Linear(self.channels, self.out_channels)
 
     def forward(self, x):
 
@@ -200,13 +211,13 @@ class SpatialMHAPooling(nn.Module):
 
         flat_x = x.view(B, C, N).permute(0, 2, 1)  # (B, N, C)
 
-        q = self.query.expand(B, -1, -1)  # (B, 1, C)
+        q = self.query.expand(B, -1, -1)  # (B, classes, C)
 
         attn_output, _ = self.mha(query=q, key=flat_x, value=flat_x)
 
-        pooled = attn_output.squeeze(1)  # (B, C)
+        pooled = attn_output.squeeze(1)  # (B, classes, C)
 
-        pooled = self.out_proj(pooled)  # (B, C)
+        pooled = self.out_proj(pooled)  # (B, classes, out_channels)
 
         return pooled
 

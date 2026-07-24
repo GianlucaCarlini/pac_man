@@ -133,6 +133,8 @@ class ResidualDQN(nn.Module):
                 )
             )
 
+        self.out_channels = out_channels
+
         final_shape_w = input_shape[1] // (2 ** len(channel_multipliers))
         final_shape_h = input_shape[2] // (2 ** len(channel_multipliers))
 
@@ -166,6 +168,63 @@ class ResidualDQN(nn.Module):
         if self.classes is not None:
             # Reshape to (batch_size, num_actions, classes)
             x = x.view(x.size(0), self.num_actions, self.classes)
+
+        x = self.final_activation(x)
+        return x
+
+
+class PoolDQN(ResidualDQN):
+    def __init__(
+        self,
+        input_shape,
+        num_actions,
+        classes=None,
+        embed_dim=32,
+        num_heads=8,
+        channel_multipliers=[1, 2, 4, 8],
+        kernel_size=3,
+        blocks=[2, 2, 2, 2],
+        final_activation=nn.Identity(),
+        dropout=0.1,
+        *args,
+        **kwargs,
+    ):
+        super(PoolDQN, self).__init__(
+            input_shape=input_shape,
+            num_actions=num_actions,
+            classes=classes,
+            embed_dim=embed_dim,
+            channel_multipliers=channel_multipliers,
+            kernel_size=kernel_size,
+            blocks=blocks,
+            final_activation=final_activation,
+            dropout=dropout,
+            *args,
+            **kwargs,
+        )
+
+        self.num_heads = num_heads
+
+        self.attention_pool = SpatialMHAPooling(
+            channels=self.out_channels,
+            num_heads=self.num_heads,
+            classes=self.num_actions,
+            out_channels=self.classes,
+        )  # returns (B, num_actions, classes)
+
+    def forward(self, x):
+        x = self.initial_conv(x)
+        x = F.relu(x)
+
+        for residual_layer, downsample in self.residual_layers:
+            x = residual_layer(x)
+            x = downsample(x)
+
+        x = self.attention_pool(x)  # (B, num_actions, classes)
+
+        # if self.classes is None, we can flatten the output to (B, num_actions)
+        if self.classes is None:
+            x = x.view(x.size(0), -1)  # Flatten to (B, num_actions)
 
         x = self.final_activation(x)
         return x

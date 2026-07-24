@@ -8,11 +8,12 @@ import logging
 import json
 import os
 from torch.utils.tensorboard import SummaryWriter
-from utils import pre_process_frame
 import copy
 import ale_py
 from torch.utils.tensorboard.summary import hparams
 import gymnasium as gym
+from modules.blocks import RandomShiftsAug
+from gymnasium.wrappers import AtariPreprocessing
 
 gym.register_envs(ale_py)
 
@@ -52,6 +53,16 @@ class DQAgent:
         loss_clip=None,
         gradient_clip=None,
     ):
+
+        env = AtariPreprocessing(
+            env,
+            frame_skip=4,
+            grayscale_obs=True,
+            scale_obs=False,
+            screen_size=128,
+            grayscale_newaxis=False,
+            terminal_on_life_loss=False,
+        )
         self.env = env
         self.replay_buffer = replay_buffer
         self.device = device
@@ -81,6 +92,8 @@ class DQAgent:
         self.frame_size = frame_size
         self.frame_stack = frame_stack
         self.clip_reward = clip_reward
+
+        self.aug = RandomShiftsAug(pad=8)  # Data augmentation for stability
 
         if epsilon_decay is not None:
             self.epsilon_decay = epsilon_decay
@@ -190,22 +203,33 @@ class DQAgent:
         """Clip rewards to the range [-1, 1]."""
         return np.clip(reward, -1.0, 1.0)
 
-    def _choose_action(self, state_stack, epsilon):
+    # TODO: I modified this so many times that it is now just horrible.
+    # need to do a serious refactor
+    def _choose_action(self, state_stack, epsilon, preproc=True):
         """Choose an action using epsilon-greedy strategy."""
         if np.random.rand() < epsilon:
             return self.env.action_space.sample()
         else:
             with torch.no_grad():
-                state_tensor = state_stack.unsqueeze(0).float().to(self.device) / 255.0
+                if preproc:
+                    state_tensor = (
+                        state_stack.unsqueeze(0).float().to(self.device) / 255.0
+                    )
+                else:
+                    state_tensor = state_stack
 
                 logits = self.model(state_tensor)
                 if self.classes is not None:
                     probs = torch.softmax(logits, dim=-1)
 
                     expected_q_values = torch.sum(probs * self.loss.bin_centers, dim=-1)
-                    action = torch.argmax(expected_q_values, dim=-1).item()
+                    action = torch.argmax(expected_q_values, dim=-1)
+                    if preproc:
+                        action = action.item()
                 else:
-                    action = torch.argmax(logits, dim=-1).item()
+                    action = torch.argmax(logits, dim=-1)
+                    if preproc:
+                        action = action.item()
 
             return action
 
@@ -214,12 +238,7 @@ class DQAgent:
         state, _ = self.env.reset()
         done = False
 
-        state = pre_process_frame(
-            state,
-            out_x=self.frame_size,
-            out_y=self.frame_size,
-            normalize=False,
-        )
+        state = torch.from_numpy(state).to(torch.uint8)
 
         state_stack = torch.stack(
             [state] * self.frame_stack,
@@ -260,25 +279,17 @@ class DQAgent:
         """Execute a single training step."""
 
         # Epsilon-greedy action selection
-        if np.random.rand() < self.epsilon:
-            action = self.env.action_space.sample()
-        else:
-            action = self._choose_action(state_stack, self.epsilon)
+        action = self._choose_action(state_stack, self.epsilon)
 
         # Environment step
         next_state, reward, terminated, truncated, _ = self.env.step(action)
+
+        next_state = torch.from_numpy(next_state).to(torch.uint8)
 
         if self.clip_reward:
             reward = self._clip_reward(reward)
 
         done = terminated or truncated
-
-        next_state = pre_process_frame(
-            next_state,
-            out_x=self.frame_size,
-            out_y=self.frame_size,
-            normalize=False,
-        )
 
         next_state_stack = torch.cat(
             [state_stack[1:], next_state.unsqueeze(0)], dim=0
@@ -307,8 +318,8 @@ class DQAgent:
         if len(self.replay_buffer) >= self.min_experiences:
             self._train_step()
 
-        # Decay epsilon
-        self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
+            # Decay epsilon only after training starts
+            self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
 
         return next_state_stack, done, reward
 
@@ -320,19 +331,25 @@ class DQAgent:
             self.batch_size
         )
 
+        states = self.aug(states)
+        next_states = self.aug(next_states)
+
         actions = actions.view(-1, 1)
         dones = dones.view(-1)
         rewards = rewards.view(-1)
 
         if self.classes is None:
             # Compute current Q values
-            current_q_values = (
-                self.model(states).gather(1, actions.unsqueeze(1)).squeeze(1)
-            )
+            current_q_values = self.model(states).gather(1, actions).squeeze(1)
 
             # Compute target Q values
             with torch.no_grad():
-                next_q_values = self.target_model(next_states).max(1)[0]
+                next_action = self._choose_action(next_states, epsilon=0.0)
+                next_q_values = (
+                    self.target_model(next_states)
+                    .gather(1, next_action.view(-1, 1))
+                    .squeeze(1)
+                )
                 target_q_values = rewards + (self.gamma * next_q_values * (1 - dones))
 
             loss = self.loss(current_q_values, target_q_values)
@@ -351,6 +368,10 @@ class DQAgent:
             )  # shape: (batch_size, num_classes)
 
             with torch.no_grad():
+                next_actions = self._choose_action(
+                    next_states, epsilon=0.0, preproc=False
+                )
+
                 next_logits = self.target_model(
                     next_states
                 )  # shape: (batch_size, num_actions, num_classes)
@@ -363,12 +384,14 @@ class DQAgent:
                     next_probs * self.loss.bin_centers, dim=-1
                 )  # shape: (batch_size, num_actions)
 
-                max_expected_next_q_values = expected_next_q_values.max(1)[
-                    0
-                ]  # shape: (batch_size)
+                target_q_values = expected_next_q_values.gather(
+                    1, next_actions.view(-1, 1)
+                ).squeeze(
+                    1
+                )  # shape: (batch_size)
 
                 target_q_values = rewards + (
-                    self.gamma * max_expected_next_q_values * (1 - dones)
+                    self.gamma * target_q_values * (1 - dones)
                 )  # shape: (batch_size)
 
             loss = self.loss(selected_logits, target_q_values)

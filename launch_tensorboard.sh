@@ -3,7 +3,7 @@
 # TensorBoard launcher for remote server
 # Usage: ./launch_tensorboard.sh [run_name]
 #   If run_name is provided, loads that specific run
-#   Otherwise, automatically finds the latest run
+#   Otherwise, automatically loads ALL runs in runs/
 
 # Activate virtual environment
 source gym/bin/activate
@@ -21,12 +21,15 @@ if [ -n "$1" ]; then
         ls -1 runs/
         exit 1
     fi
+    LOGDIR="$SELECTED_RUN"
+    RUN_ID="$1"
 else
-    # Find the latest run directory
-    SELECTED_RUN=$(ls -td runs/*/ 2>/dev/null | head -1)
+    # Load all runs in runs/ directory
+    LOGDIR="runs"
+    RUN_ID="all runs"
 fi
 
-if [ -z "$SELECTED_RUN" ]; then
+if [ ! -d "$LOGDIR" ] || [ -z "$(ls -A $LOGDIR 2>/dev/null)" ]; then
     echo "No runs found in runs/ directory"
     echo ""
     echo "Run training first with:"
@@ -34,23 +37,17 @@ if [ -z "$SELECTED_RUN" ]; then
     exit 1
 fi
 
-# Extract run ID from path
-RUN_ID=$(basename "$SELECTED_RUN")
-
 echo "=========================================="
 echo "TensorBoard Launcher"
 echo "=========================================="
-echo "Run ID: $RUN_ID"
+echo "Loading: $RUN_ID"
+echo "Log directory: $LOGDIR"
 echo ""
 
-# Check if config was saved
-if [ -f "$SELECTED_RUN/config.json" ]; then
-    echo "✓ Config found: $SELECTED_RUN/config.json"
-    echo ""
-    echo "Key parameters:"
-    cat "$SELECTED_RUN/config.json" | grep -E '"name"|"learning_rate"|"batch_size"|"buffer_size"' | head -6
-    echo ""
-fi
+# Show available runs
+echo "Available runs:"
+ls -1 runs/ | head -10
+echo ""
 
 echo "Starting TensorBoard on port $PORT..."
 echo ""
@@ -60,15 +57,12 @@ echo ""
 echo "Then open in browser:"
 echo "  http://localhost:$PORT"
 echo ""
-echo "To view a different run:"
+echo "To view a specific run only:"
 echo "  ./launch_tensorboard.sh <run_id>"
-echo ""
-echo "Available runs:"
-ls -1 runs/ | head -10
 echo ""
 echo "Press Ctrl+C to stop TensorBoard"
 echo "=========================================="
 echo ""
 
 # Start TensorBoard
-tensorboard --logdir=$SELECTED_RUN --host=localhost --port=$PORT
+tensorboard --logdir=$LOGDIR --host=localhost --port=$PORT
