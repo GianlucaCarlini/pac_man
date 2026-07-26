@@ -25,7 +25,7 @@ agent:
   
   env:
     _target_: gymnasium.make
-    id: "ALE/MsPacman-v5"
+    id: "ALE/SpaceInvaders-v5"
     frameskip: 1
     repeat_action_probability: 0.25
     
@@ -74,13 +74,13 @@ agent:
   checkpoint_dir: ${paths.checkpoint_dir}
   run_dir: ${paths.run_dir}
   
-  num_episodes: 512
+  num_episodes: 768
   batch_size: 32
   min_experiences: 16000
   epsilon_start: 1.0
   epsilon_min: 0.05
   gamma: 0.99
-  target_update_tau: 0.001
+  target_update_tau: 0.999
   log_interval: 10
   frame_size: 128
   frame_stack: 4

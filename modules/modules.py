@@ -1,7 +1,7 @@
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
-from modules.blocks import ResidualBlock, ResidualLayer, Downsample, SpatialMHAPooling
+from modules.blocks import ResidualLayer, Downsample, SpatialMHAPooling, RandomShiftsAug
 
 
 class DQN(nn.Module):
@@ -207,12 +207,17 @@ class PoolDQN(ResidualDQN):
 
         self.attention_pool = SpatialMHAPooling(
             channels=self.out_channels,
+            actions=self.num_actions,
             num_heads=self.num_heads,
-            classes=self.num_actions,
             out_channels=self.classes,
         )  # returns (B, num_actions, classes)
 
     def forward(self, x):
+
+        # Expects uint8 [0-255] or float32 [0.0-1.0]
+        if x.dtype == torch.uint8:
+            x = x.to(dtype=torch.float32) / 255.0
+
         x = self.initial_conv(x)
         x = F.relu(x)
 

@@ -87,8 +87,8 @@ class ReplayBuffer:
         """
         state_stack, action, reward, next_state_stack, done = experience
 
-        state_stack = state_stack.detach().cpu().clone()
-        next_state_stack = next_state_stack.detach().cpu().clone()
+        state_stack = state_stack.detach().cpu()
+        next_state_stack = next_state_stack.detach().cpu()
 
         # Calculate memory per experience (only once)
         if self.bytes_per_experience is None:
@@ -114,27 +114,19 @@ class ReplayBuffer:
         return memory_mb
 
     def sample(self, batch_size):
-        """
-        Sample batch and convert uint8 [0-255] to float32 [0-1] on the fly.
-        Only the sampled batch is converted and moved to GPU.
-        """
         batch = random.sample(self.buffer, batch_size)
         states, actions, rewards, next_states, dones = zip(*batch)
 
-        states = torch.stack(states, dim=0).to(dtype=torch.float32) / 255.0
-        actions = torch.tensor(actions, dtype=torch.int64)
-        rewards = torch.tensor(rewards, dtype=torch.float32)
-        next_states = torch.stack(next_states, dim=0).to(dtype=torch.float32) / 255.0
-        dones = torch.tensor(dones, dtype=torch.float32)
+        # 1. Stack raw uint8 tensors on CPU
+        # 2. Transfer uint8 to GPU (4x less PCIe bandwidth)
+        states = torch.stack(states, dim=0).to(self.device, non_blocking=True)
+        next_states = torch.stack(next_states, dim=0).to(self.device, non_blocking=True)
 
-        # Move to GPU only when needed
-        return (
-            states.to(self.device),
-            actions.to(self.device),
-            rewards.to(self.device),
-            next_states.to(self.device),
-            dones.to(self.device),
-        )
+        actions = torch.tensor(actions, dtype=torch.int64, device=self.device)
+        rewards = torch.tensor(rewards, dtype=torch.float32, device=self.device)
+        dones = torch.tensor(dones, dtype=torch.float32, device=self.device)
+
+        return states, actions, rewards, next_states, dones
 
     def __len__(self):
         return len(self.buffer)

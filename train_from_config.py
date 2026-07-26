@@ -32,7 +32,7 @@ def main():
     # Ensure directories exist
     os.makedirs(cfg.paths.log_dir, exist_ok=True)
     os.makedirs(cfg.paths.checkpoint_dir, exist_ok=True)
-
+    os.makedirs(cfg.paths.run_dir, exist_ok=True)
     cfg.agent.scheduler.T_max = cfg.agent.num_episodes * 1000
 
     # ONE LINE TO RULE THEM ALL

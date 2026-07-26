@@ -2,12 +2,16 @@
 DQN Agent implementation for Pac-Man training.
 """
 
+from cmath import tau
+from pyexpat import model
+
 import torch
 import numpy as np
 import logging
 import json
 import os
 from torch.utils.tensorboard import SummaryWriter
+from torch.optim.swa_utils import AveragedModel, get_ema_multi_avg_fn
 import copy
 import ale_py
 from torch.utils.tensorboard.summary import hparams
@@ -52,6 +56,7 @@ class DQAgent:
         scheduler=None,
         loss_clip=None,
         gradient_clip=None,
+        load_checkpoint_path=None,
     ):
 
         env = AtariPreprocessing(
@@ -100,14 +105,6 @@ class DQAgent:
         else:
             self.epsilon_decay = (1.0 - self.epsilon_min) / self.min_experiences
 
-        self.target_model = copy.deepcopy(self.model).to(self.device)
-        # 2. Freeze its gradients (target networks shouldn't calculate gradients!)
-        for param in self.target_model.parameters():
-            param.requires_grad = False
-
-        # 3. Set to evaluation mode
-        self.target_model.eval()
-
         # Setup logging
         log_file = os.path.join(self.log_dir, f"training.log")
 
@@ -129,6 +126,22 @@ class DQAgent:
         self.best_reward = float("-inf")
 
         self._calculate_model_parameters()
+
+        if load_checkpoint_path is not None:
+            self.load_checkpoint(load_checkpoint_path)
+
+        self.target_model = AveragedModel(
+            self.model, multi_avg_fn=get_ema_multi_avg_fn(decay=self.target_update_tau)
+        ).to(self.device)
+
+        self.target_model.update_parameters(self.model)
+
+        # 2. Freeze its gradients (target networks shouldn't calculate gradients!)
+        for param in self.target_model.parameters():
+            param.requires_grad = False
+
+        # 3. Set to evaluation mode
+        self.target_model.eval()
 
     def _write_hparams(self):
         """Write hyperparameters directly to the run's main log directory."""
@@ -169,8 +182,6 @@ class DQAgent:
         for episode in range(self.num_episodes):
             self._run_episode(episode)
 
-        # Save checkpoints and metrics
-        self._save_final_checkpoint()
         self._save_metrics()
 
         # Print summary
@@ -212,9 +223,7 @@ class DQAgent:
         else:
             with torch.no_grad():
                 if preproc:
-                    state_tensor = (
-                        state_stack.unsqueeze(0).float().to(self.device) / 255.0
-                    )
+                    state_tensor = state_stack.unsqueeze(0).to(self.device)
                 else:
                     state_tensor = state_stack
 
@@ -228,6 +237,7 @@ class DQAgent:
                         action = action.item()
                 else:
                     action = torch.argmax(logits, dim=-1)
+
                     if preproc:
                         action = action.item()
 
@@ -274,20 +284,22 @@ class DQAgent:
             self.best_reward = episode_reward
             self.logger.info(f"  New best reward: {self.best_reward}")
             self.writer.add_scalar("Reward/best_so_far", self.best_reward, episode + 1)
+            self._save_final_checkpoint()  # Save best model checkpoint
 
     def _step(self, state_stack):
         """Execute a single training step."""
 
         # Epsilon-greedy action selection
         action = self._choose_action(state_stack, self.epsilon)
-
         # Environment step
         next_state, reward, terminated, truncated, _ = self.env.step(action)
 
         next_state = torch.from_numpy(next_state).to(torch.uint8)
 
         if self.clip_reward:
-            reward = self._clip_reward(reward)
+            clipped_reward = self._clip_reward(reward)
+        else:
+            clipped_reward = reward
 
         done = terminated or truncated
 
@@ -300,7 +312,7 @@ class DQAgent:
             (
                 state_stack,
                 action,
-                reward,
+                clipped_reward,
                 next_state_stack,
                 done,
             )
@@ -318,8 +330,12 @@ class DQAgent:
         if len(self.replay_buffer) >= self.min_experiences:
             self._train_step()
 
-            # Decay epsilon only after training starts
-            self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
+        self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
+
+        # i will return the unclipped reward here so that the training loop can log
+        # the actual reward received, while the clipped reward is used for training.
+        # This allows for better monitoring of the agent's performance without
+        # affecting the learning process.
 
         return next_state_stack, done, reward
 
@@ -344,7 +360,9 @@ class DQAgent:
 
             # Compute target Q values
             with torch.no_grad():
-                next_action = self._choose_action(next_states, epsilon=0.0)
+                next_action = self._choose_action(
+                    next_states, epsilon=0.0, preproc=False
+                )
                 next_q_values = (
                     self.target_model(next_states)
                     .gather(1, next_action.view(-1, 1))
@@ -418,21 +436,10 @@ class DQAgent:
         self.losses.append(loss_value)
 
         # Soft update of target network
-        self._soft_update_target_network()
+        self.target_model.update_parameters(self.model)
 
         # Log metrics
         self._log_training_metrics(loss_value)
-
-    def _soft_update_target_network(self):
-        """Soft update of target network parameters using EMA."""
-        with torch.no_grad():
-            for target_param, param in zip(
-                self.target_model.parameters(), self.model.parameters()
-            ):
-                target_param.data.copy_(
-                    (1 - self.target_update_tau) * target_param.data
-                    + self.target_update_tau * param.data
-                )
 
     def _log_training_metrics(self, loss_value):
         """Log training metrics to TensorBoard."""
@@ -466,13 +473,6 @@ class DQAgent:
             "num_episodes": self.num_episodes,
             "epsilon": self.epsilon,
         }
-
-        # Save final checkpoint
-        final_checkpoint_path = os.path.join(
-            self.checkpoint_dir, f"checkpoint_final.pt"
-        )
-        torch.save(checkpoint, final_checkpoint_path)
-        self.logger.info(f"Final checkpoint saved to {final_checkpoint_path}")
 
         # Save best model separately
         best_checkpoint_path = os.path.join(self.checkpoint_dir, f"checkpoint_best.pt")
@@ -526,3 +526,22 @@ class DQAgent:
             "Loss/final_avg_100", np.mean(self.losses[-100:]), self.num_episodes
         )
         self.writer.add_scalar("Reward/best", self.best_reward, self.num_episodes)
+
+    def load_checkpoint(self, checkpoint_path):
+        """Load model and optimizer state from a checkpoint."""
+        if os.path.exists(checkpoint_path):
+            checkpoint = torch.load(checkpoint_path, weights_only=False)
+            self.model.load_state_dict(checkpoint["model_state_dict"])
+            self.optimizer.load_state_dict(checkpoint["optimizer_state_dict"])
+            self.episode_rewards = checkpoint.get("episode_rewards", [])
+            self.losses = checkpoint.get("losses", [])
+            self.epsilons = checkpoint.get("epsilons", [])
+            self.best_reward = checkpoint.get("best_reward", float("-inf"))
+            self.num_episodes = checkpoint.get("num_episodes", self.num_episodes)
+            self.epsilon = checkpoint.get("epsilon", self.epsilon)
+            self.logger.info(f"Checkpoint loaded from {checkpoint_path}")
+
+            self.model.to(self.device)
+
+        else:
+            self.logger.warning(f"Checkpoint path {checkpoint_path} does not exist.")

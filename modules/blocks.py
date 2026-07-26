@@ -175,23 +175,26 @@ class SpatialAttentionPooling(nn.Module):
 
 
 class SpatialMHAPooling(nn.Module):
-    def __init__(self, channels, out_channels=None, num_heads=4, classes=None):
+    def __init__(
+        self,
+        channels,
+        actions,
+        out_channels=None,
+        num_heads=4,
+    ):
         super(SpatialMHAPooling, self).__init__()
         self.channels = channels
         if out_channels is not None:
             self.out_channels = out_channels
         else:
-            self.out_channels = channels
+            self.out_channels = 1
         self.num_heads = num_heads
 
-        if classes is not None:
-            self.classes = classes
-        else:
-            self.classes = 1
+        self.actions = actions
 
         # initialize our query vector
         self.query = nn.Parameter(
-            torch.zeros(self.classes, self.channels), requires_grad=True
+            torch.zeros(self.actions, self.channels), requires_grad=True
         )
         nn.init.normal_(self.query, std=(1.0 / (self.channels**0.5)))
 
@@ -211,7 +214,7 @@ class SpatialMHAPooling(nn.Module):
 
         flat_x = x.view(B, C, N).permute(0, 2, 1)  # (B, N, C)
 
-        q = self.query.expand(B, -1, -1)  # (B, classes, C)
+        q = self.query.expand(B, -1, -1)  # (B, actions, C)
 
         attn_output, _ = self.mha(query=q, key=flat_x, value=flat_x)
 
@@ -259,6 +262,10 @@ class RandomShiftsAug(nn.Module):
         self.pad = pad
 
     def forward(self, x):
+
+        if x.dtype == torch.uint8:
+            x = x.to(dtype=torch.float32) / 255.0
+
         n, c, h, w = x.size()
         assert h == w
         padding = tuple([self.pad] * 4)
