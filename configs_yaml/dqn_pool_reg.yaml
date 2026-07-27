@@ -2,7 +2,7 @@
 
 # 1. Global metadata & parameters (referenced via ${...} interpolation below)
 experiment:
-  name: "dqn_pool_reg_clip_reward"
+  name: "dqn_pool_reg_rgb"
   seed: 42
   device: "cuda"
 
@@ -44,7 +44,7 @@ agent:
     num_heads: 8
     # Use interpolation to automatically sync with the agent's frame stacking
     input_shape: 
-      - ${agent.frame_stack}
+      - 12
       - ${agent.frame_size}
       - ${agent.frame_size}
 
@@ -81,4 +81,4 @@ agent:
   log_interval: 10
   frame_size: 128
   frame_stack: 4
-  clip_reward: true
+  clip_reward: false

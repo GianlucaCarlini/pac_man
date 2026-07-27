@@ -130,3 +130,114 @@ class ReplayBuffer:
 
     def __len__(self):
         return len(self.buffer)
+
+
+import numpy as np
+import torch
+
+
+class EfficientRGBReplayBuffer:
+    def __init__(
+        self,
+        capacity: int,
+        frame_shape: tuple,
+        stack_size: int = 4,
+        device: str = "cpu",
+    ):
+        """
+        Memory-Efficient Replay Buffer for RGB Frame Stacking.
+
+        :param capacity: Max number of transitions to store.
+        :param frame_shape: Tuple of (C, H, W), e.g., (3, 84, 84).
+        :param stack_size: Number of RGB frames to stack (default 4).
+        """
+        self.capacity = capacity
+        self.stack_size = stack_size
+        self.device = torch.device(device)
+        self.ptr = 0
+        self.size = 0
+
+        c, h, w = frame_shape
+        self.c = c
+
+        # Store single frames as uint8 in RAM (NOT GPU) to conserve memory
+        self.frames = np.empty((capacity, c, h, w), dtype=np.uint8)
+        self.actions = np.empty((capacity,), dtype=np.int64)
+        self.rewards = np.empty((capacity,), dtype=np.float32)
+        self.dones = np.empty((capacity,), dtype=np.bool_)
+
+    def push(self, frame: torch.Tensor, action: int, reward: float, done: bool):
+        """
+        Store a single incoming frame and metadata.
+        :param frame: Tensor of shape (C, H, W) and dtype uint8.
+        """
+        if isinstance(frame, torch.Tensor):
+            frame = frame.cpu().numpy()
+
+        self.frames[self.ptr] = frame
+        self.actions[self.ptr] = action
+        self.rewards[self.ptr] = reward
+        self.dones[self.ptr] = done
+
+        self.ptr = (self.ptr + 1) % self.capacity
+        self.size = min(self.size + 1, self.capacity)
+
+    def _get_stack(self, idx: int) -> np.ndarray:
+        """
+        Constructs a stacked state of shape (stack_size * C, H, W) ending at index `idx`.
+        Handles episode boundaries so frames don't leak across game resets.
+        """
+        frames_list = []
+        for i in range(self.stack_size):
+            cur_idx = (idx - i) % self.capacity
+
+            # If we hit an episode boundary in previous frames, pad with the boundary frame
+            if i > 0 and self.dones[(cur_idx) % self.capacity]:
+                # Repeat the frame where the previous episode ended
+                padding_frame = self.frames[(cur_idx + 1) % self.capacity]
+                frames_list.extend([padding_frame] * (self.stack_size - i))
+                break
+
+            frames_list.append(self.frames[cur_idx])
+
+        # Reverse so older frames come first in time order
+        frames_list.reverse()
+        # Concatenate along channel dimension -> (stack_size * C, H, W)
+        return np.concatenate(frames_list, axis=0)
+
+    def sample(self, batch_size: int):
+        """
+        Samples a mini-batch and returns PyTorch Tensors on target device normalized to float32 [0, 1].
+        """
+        # Ensure we don't sample indices where we don't have enough history
+        low = self.stack_size - 1 if self.size < self.capacity else 0
+        high = self.size - 1 if self.ptr == 0 else self.size - 2
+
+        # Valid transition indices
+        valid_indices = np.random.randint(low, high, size=batch_size)
+        if self.size == self.capacity:
+            # Shift relative to write pointer to handle circular buffer wrap-around safely
+            valid_indices = (self.ptr + valid_indices) % self.capacity
+
+        states, next_states = [], []
+        for idx in valid_indices:
+            states.append(self._get_stack(idx))
+            next_states.append(self._get_stack((idx + 1) % self.capacity))
+
+        # Convert to numpy arrays first, then upload to PyTorch Tensor / GPU
+        states_t = torch.from_numpy(np.array(states)).to(self.device)
+        next_states_t = torch.from_numpy(np.array(next_states)).to(self.device)
+        actions_t = torch.from_numpy(self.actions[valid_indices]).to(
+            self.device, dtype=torch.int64
+        )
+        rewards_t = torch.from_numpy(self.rewards[valid_indices]).to(
+            self.device, dtype=torch.float32
+        )
+        dones_t = torch.from_numpy(self.dones[valid_indices]).to(
+            self.device, dtype=torch.float32
+        )
+
+        return states_t, actions_t, rewards_t, next_states_t, dones_t
+
+    def __len__(self):
+        return self.size

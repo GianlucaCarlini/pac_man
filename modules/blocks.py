@@ -3,6 +3,49 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
+def get_2d_sines_cosines(
+    channels: int, height: int, width: int, device: torch.device
+) -> torch.Tensor:
+    """
+    Generates a 2D sinusoidal positional encoding of shape (1, height * width, channels).
+
+    Half the channels encode the Y dimension, and half encode the X dimension.
+    """
+    assert (
+        channels % 4 == 0
+    ), "Channels must be divisible by 4 for 2D sinusoidal encodings (X/Y * sin/cos)."
+
+    # 1. Allocate channels: C_half for Y, C_half for X
+    c_half = channels // 2
+
+    # Frequency scaling factor following standard Transformer formula
+    omega = torch.arange(c_half // 2, dtype=torch.float32, device=device)
+    omega = 1.0 / (10000 ** (omega / (c_half // 2)))
+
+    # 2. Grid coordinates for Y and X
+    pos_y = torch.arange(height, dtype=torch.float32, device=device)
+    pos_x = torch.arange(width, dtype=torch.float32, device=device)
+
+    # 3. Outer products: position * frequencies
+    out_y = torch.einsum("m,d->md", pos_y, omega)  # (H, c_half//2)
+    out_x = torch.einsum("n,d->nd", pos_x, omega)  # (W, c_half//2)
+
+    # 4. Compute sine and cosine terms
+    emb_y = torch.cat([torch.sin(out_y), torch.cos(out_y)], dim=-1)  # (H, c_half)
+    emb_x = torch.cat([torch.sin(out_x), torch.cos(out_x)], dim=-1)  # (W, c_half)
+
+    # 5. Expand grid to (H, W, C)
+    emb_y = emb_y.unsqueeze(1).repeat(1, width, 1)  # (H, W, c_half)
+    emb_x = emb_x.unsqueeze(0).repeat(height, 1, 1)  # (H, W, c_half)
+
+    # Combine Y and X channels -> (H, W, C)
+    pos_emb = torch.cat([emb_y, emb_x], dim=-1)
+
+    # Flatten spatial grid -> (1, H*W, C)
+    pos_emb = pos_emb.view(1, height * width, channels)
+    return pos_emb
+
+
 class ResidualBlock(nn.Module):
     def __init__(
         self,
@@ -152,6 +195,18 @@ class SpatialAttentionPooling(nn.Module):
 
         self.out_proj = nn.Linear(channels, channels)
 
+        self._cached_shape = None
+        self._cached_pos_enc = None
+
+    def _get_pos_enc(self, H: int, W: int, device: torch.device) -> torch.Tensor:
+        # Recompute ONLY if H, W, or device changed
+        if self._cached_shape != (H, W) or self._cached_pos_enc.device != device:
+            self._cached_shape = (H, W)
+            self._cached_pos_enc = get_2d_sines_cosines(
+                channels=self.channels, height=H, width=W, device=device
+            )
+        return self._cached_pos_enc
+
     def forward(self, x):
 
         B, C, H, W = x.shape
@@ -159,6 +214,10 @@ class SpatialAttentionPooling(nn.Module):
         N = H * W
 
         flat_x = x.view(B, C, N).permute(0, 2, 1)  # (B, N, C)
+
+        pos_emb = self._get_pos_enc(H, W, x.device)  # (1, N, C)
+
+        flat_x = flat_x + pos_emb  # (B, N, C)
 
         k = self.k_proj(flat_x)  # (B, N, C)
         v = self.v_proj(flat_x)  # (B, N, C)
@@ -206,6 +265,18 @@ class SpatialMHAPooling(nn.Module):
 
         self.out_proj = nn.Linear(self.channels, self.out_channels)
 
+        self._cached_shape = None
+        self._cached_pos_enc = None
+
+    def _get_pos_enc(self, H: int, W: int, device: torch.device) -> torch.Tensor:
+        # Recompute ONLY if H, W, or device changed
+        if self._cached_shape != (H, W) or self._cached_pos_enc.device != device:
+            self._cached_shape = (H, W)
+            self._cached_pos_enc = get_2d_sines_cosines(
+                channels=self.channels, height=H, width=W, device=device
+            )
+        return self._cached_pos_enc
+
     def forward(self, x):
 
         B, C, H, W = x.shape
@@ -213,6 +284,10 @@ class SpatialMHAPooling(nn.Module):
         N = H * W
 
         flat_x = x.view(B, C, N).permute(0, 2, 1)  # (B, N, C)
+
+        pos_emb = self._get_pos_enc(H, W, x.device)  # (1, N, C)
+
+        flat_x = flat_x + pos_emb  # (B, N, C)
 
         q = self.query.expand(B, -1, -1)  # (B, actions, C)
 

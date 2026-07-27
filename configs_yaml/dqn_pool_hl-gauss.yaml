@@ -25,7 +25,7 @@ agent:
   
   env:
     _target_: gymnasium.make
-    id: "ALE/SpaceInvaders-v5"
+    id: "ALE/MsPacman-v5"
     frameskip: 1
     repeat_action_probability: 0.25
     
@@ -45,7 +45,7 @@ agent:
     num_heads: 8
     # Use interpolation to automatically sync with the agent's frame stacking
     input_shape: 
-      - ${agent.frame_stack}
+      - 12
       - ${agent.frame_size}
       - ${agent.frame_size}
 

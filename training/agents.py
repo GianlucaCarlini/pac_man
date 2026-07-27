@@ -62,7 +62,7 @@ class DQAgent:
         env = AtariPreprocessing(
             env,
             frame_skip=4,
-            grayscale_obs=True,
+            grayscale_obs=False,
             scale_obs=False,
             screen_size=128,
             grayscale_newaxis=False,
@@ -248,12 +248,15 @@ class DQAgent:
         state, _ = self.env.reset()
         done = False
 
-        state = torch.from_numpy(state).to(torch.uint8)
+        # 2. Convert to PyTorch tensor uint8
+        state_tensor = torch.from_numpy(state).to(torch.uint8)
 
-        state_stack = torch.stack(
-            [state] * self.frame_stack,
-            dim=0,
-        ).to(torch.uint8)
+        # 3. Permute to PyTorch channel-first format: (3, H, W)
+        state_tensor = state_tensor.permute(2, 0, 1)
+
+        # 4. Initialize stack by repeating the first frame along dim=0
+        # Resulting shape: (12, H, W) where 12 = 4 frames * 3 RGB channels
+        state_stack = state_tensor.repeat(self.frame_stack, 1, 1)
 
         episode_reward = 0
         self.logger.info(f"Episode {episode + 1}/{self.num_episodes}")
@@ -294,7 +297,10 @@ class DQAgent:
         # Environment step
         next_state, reward, terminated, truncated, _ = self.env.step(action)
 
-        next_state = torch.from_numpy(next_state).to(torch.uint8)
+        # 3. Convert to tensor & permute to channel-first (3, H, W)
+        next_state = torch.from_numpy(next_state).to(torch.uint8).permute(2, 0, 1)
+
+        next_state_stack = torch.cat([state_stack[3:], next_state], dim=0)
 
         if self.clip_reward:
             clipped_reward = self._clip_reward(reward)
@@ -302,10 +308,6 @@ class DQAgent:
             clipped_reward = reward
 
         done = terminated or truncated
-
-        next_state_stack = torch.cat(
-            [state_stack[1:], next_state.unsqueeze(0)], dim=0
-        ).to(torch.uint8)
 
         # Store in replay buffer
         self.replay_buffer.add(
@@ -545,3 +547,100 @@ class DQAgent:
 
         else:
             self.logger.warning(f"Checkpoint path {checkpoint_path} does not exist.")
+
+
+class EfficientDQAgent(DQAgent):
+    """
+    Efficient DQN Agent that uses a more memory-efficient replay buffer.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.logger.info(
+            "Using Efficient DQN Agent with memory-efficient replay buffer."
+        )
+
+    def _run_episode(self, episode):
+        """Run a single training episode."""
+        frame, _ = self.env.reset()
+        frame = frame.astype(np.uint8)
+        done = False
+
+        # 2. Convert to PyTorch tensor uint8
+        state_tensor = torch.from_numpy(frame).to(torch.uint8)
+
+        # 3. Permute to PyTorch channel-first format: (3, H, W)
+        state_tensor = state_tensor.permute(2, 0, 1)
+
+        # 4. Initialize stack by repeating the first frame along dim=0
+        # Resulting shape: (12, H, W) where 12 = 4 frames * 3 RGB channels
+        state_stack = state_tensor.repeat(self.frame_stack, 1, 1)
+
+        episode_reward = 0
+        self.logger.info(f"Episode {episode + 1}/{self.num_episodes}")
+
+        while not done:
+            frame, state_stack, done, reward = self._step(frame, state_stack)
+            episode_reward += reward
+
+        self.episode_rewards.append(episode_reward)
+        self.epsilons.append(self.epsilon)
+
+        self.logger.info(
+            f"Episode {episode + 1} finished with reward: {episode_reward}, "
+            f"epsilon: {self.epsilon:.4f}"
+        )
+
+        # Log to TensorBoard
+        self.writer.add_scalar("Reward/episode", episode_reward, episode + 1)
+        self.writer.add_scalar("Epsilon/value", self.epsilon, episode + 1)
+
+        if len(self.losses) > 0:
+            avg_loss = np.mean(self.losses[-100:])
+            self.logger.info(f"  Average loss (last 100 steps): {avg_loss:.4f}")
+            self.writer.add_scalar("Loss/avg_episode", avg_loss, episode + 1)
+
+        # Save best model
+        if episode_reward > self.best_reward:
+            self.best_reward = episode_reward
+            self.logger.info(f"  New best reward: {self.best_reward}")
+            self.writer.add_scalar("Reward/best_so_far", self.best_reward, episode + 1)
+            self._save_final_checkpoint()  # Save best model checkpoint
+
+    def _step(self, frame, state_stack):
+        """Execute a single step, push transition, and return updated frame + stack."""
+
+        # 1. Action selection
+        action = self._choose_action(state_stack, self.epsilon)
+
+        # 2. Environment step
+        next_frame, reward, terminated, truncated, _ = self.env.step(action)
+        done = terminated or truncated
+
+        if self.clip_reward:
+            clipped_reward = self._clip_reward(reward)
+        else:
+            clipped_reward = reward
+
+        # store in replay buffer
+        # the new efficient buffer stores single frames and then stacks them
+        # on the fly to create the current and next state stacks, which saves a lot of memory.
+        # we store the current frame, then assign next_frame to frame for the next step
+        self.replay_buffer.push(frame, action, clipped_reward, done)
+
+        # 3. Update state stack
+        next_frame_tensor = (
+            torch.from_numpy(next_frame).to(torch.uint8).permute(2, 0, 1)
+        )
+        next_state_stack = torch.cat([state_stack[3:], next_frame_tensor], dim=0)
+
+        # TODO: implement log memory usage for the efficient buffer, similar to the original buffer
+        # and add the logging here
+
+        # 4. Train if enough experiences
+        if len(self.replay_buffer) >= self.min_experiences:
+            self._train_step()
+
+        self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
+
+        return next_frame, next_state_stack, done, reward
