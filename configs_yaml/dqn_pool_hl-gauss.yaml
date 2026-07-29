@@ -19,7 +19,7 @@ paths:
 # 2. Main agent configuration
 agent:
   # Points directly to your class (update the module path if needed!)
-  _target_: training.agents.DQAgent
+  _target_: training.agents.EfficientDQAgent
   
   # --- Sub-objects instantiated recursively ---
   
@@ -30,10 +30,15 @@ agent:
     repeat_action_probability: 0.25
     
   replay_buffer:
-    _target_: utils.ReplayBuffer # Update with your buffer path
-    max_size: 128000 # Matches buffer_size
+    _target_: utils.EfficientRGBReplayBuffer # Update with your buffer path
+    max_size: 256000 # Matches buffer_size
     device: ${experiment.device}
-    
+    stack_size: ${agent.frame_stack}
+    frame_shape:
+      - 3
+      - ${agent.frame_size}
+      - ${agent.frame_size}
+
   model:
     _target_: modules.modules.PoolDQN # Update with your neural net path
     _partial_: true

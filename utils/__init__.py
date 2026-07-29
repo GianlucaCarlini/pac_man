@@ -139,7 +139,7 @@ import torch
 class EfficientRGBReplayBuffer:
     def __init__(
         self,
-        capacity: int,
+        max_size: int,
         frame_shape: tuple,
         stack_size: int = 4,
         device: str = "cpu",
@@ -147,11 +147,11 @@ class EfficientRGBReplayBuffer:
         """
         Memory-Efficient Replay Buffer for RGB Frame Stacking.
 
-        :param capacity: Max number of transitions to store.
+        :param max_size: Max number of transitions to store.
         :param frame_shape: Tuple of (C, H, W), e.g., (3, 84, 84).
         :param stack_size: Number of RGB frames to stack (default 4).
         """
-        self.capacity = capacity
+        self.max_size = max_size
         self.stack_size = stack_size
         self.device = torch.device(device)
         self.ptr = 0
@@ -161,10 +161,32 @@ class EfficientRGBReplayBuffer:
         self.c = c
 
         # Store single frames as uint8 in RAM (NOT GPU) to conserve memory
-        self.frames = np.empty((capacity, c, h, w), dtype=np.uint8)
-        self.actions = np.empty((capacity,), dtype=np.int64)
-        self.rewards = np.empty((capacity,), dtype=np.float32)
-        self.dones = np.empty((capacity,), dtype=np.bool_)
+        self.frames = np.empty((self.max_size, c, h, w), dtype=np.uint8)
+        self.actions = np.empty((self.max_size,), dtype=np.int64)
+        self.rewards = np.empty((self.max_size,), dtype=np.float32)
+        self.dones = np.empty((self.max_size,), dtype=np.bool_)
+
+        self.bytes_per_experience = (
+            self.frames[0].nbytes
+            + self.actions[0].nbytes
+            + self.rewards[0].nbytes
+            + self.dones[0].nbytes
+        )
+
+    def get_memory_usage_mb(self):
+        """Return current buffer memory usage in MB."""
+        total_bytes = self.size * self.bytes_per_experience
+        return total_bytes / (1024 * 1024)
+
+    def log_memory_usage(self, logger=None):
+        """Log buffer memory usage."""
+        memory_mb = self.get_memory_usage_mb()
+        msg = f"Efficient Replay Buffer: {self.size}/{self.max_size} experiences, {memory_mb:.2f} MB"
+        if logger:
+            logger.info(msg)
+        else:
+            print(msg)
+        return memory_mb
 
     def push(self, frame: torch.Tensor, action: int, reward: float, done: bool):
         """
@@ -179,8 +201,8 @@ class EfficientRGBReplayBuffer:
         self.rewards[self.ptr] = reward
         self.dones[self.ptr] = done
 
-        self.ptr = (self.ptr + 1) % self.capacity
-        self.size = min(self.size + 1, self.capacity)
+        self.ptr = (self.ptr + 1) % self.max_size
+        self.size = min(self.size + 1, self.max_size)
 
     def _get_stack(self, idx: int) -> np.ndarray:
         """
@@ -189,12 +211,12 @@ class EfficientRGBReplayBuffer:
         """
         frames_list = []
         for i in range(self.stack_size):
-            cur_idx = (idx - i) % self.capacity
+            cur_idx = (idx - i) % self.max_size
 
             # If we hit an episode boundary in previous frames, pad with the boundary frame
-            if i > 0 and self.dones[(cur_idx) % self.capacity]:
+            if i > 0 and self.dones[(cur_idx) % self.max_size]:
                 # Repeat the frame where the previous episode ended
-                padding_frame = self.frames[(cur_idx + 1) % self.capacity]
+                padding_frame = self.frames[(cur_idx + 1) % self.max_size]
                 frames_list.extend([padding_frame] * (self.stack_size - i))
                 break
 
@@ -210,19 +232,19 @@ class EfficientRGBReplayBuffer:
         Samples a mini-batch and returns PyTorch Tensors on target device normalized to float32 [0, 1].
         """
         # Ensure we don't sample indices where we don't have enough history
-        low = self.stack_size - 1 if self.size < self.capacity else 0
+        low = self.stack_size - 1 if self.size < self.max_size else 0
         high = self.size - 1 if self.ptr == 0 else self.size - 2
 
         # Valid transition indices
         valid_indices = np.random.randint(low, high, size=batch_size)
-        if self.size == self.capacity:
+        if self.size == self.max_size:
             # Shift relative to write pointer to handle circular buffer wrap-around safely
-            valid_indices = (self.ptr + valid_indices) % self.capacity
+            valid_indices = (self.ptr + valid_indices) % self.max_size
 
         states, next_states = [], []
         for idx in valid_indices:
             states.append(self._get_stack(idx))
-            next_states.append(self._get_stack((idx + 1) % self.capacity))
+            next_states.append(self._get_stack((idx + 1) % self.max_size))
 
         # Convert to numpy arrays first, then upload to PyTorch Tensor / GPU
         states_t = torch.from_numpy(np.array(states)).to(self.device)

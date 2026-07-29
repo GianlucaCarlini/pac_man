@@ -563,14 +563,13 @@ class EfficientDQAgent(DQAgent):
     def _run_episode(self, episode):
         """Run a single training episode."""
         frame, _ = self.env.reset()
-        frame = frame.astype(np.uint8)
+        frame = frame.transpose(2, 0, 1).astype(
+            np.uint8
+        )  # Convert to channel-first format
         done = False
 
         # 2. Convert to PyTorch tensor uint8
         state_tensor = torch.from_numpy(frame).to(torch.uint8)
-
-        # 3. Permute to PyTorch channel-first format: (3, H, W)
-        state_tensor = state_tensor.permute(2, 0, 1)
 
         # 4. Initialize stack by repeating the first frame along dim=0
         # Resulting shape: (12, H, W) where 12 = 4 frames * 3 RGB channels
@@ -615,6 +614,7 @@ class EfficientDQAgent(DQAgent):
 
         # 2. Environment step
         next_frame, reward, terminated, truncated, _ = self.env.step(action)
+        next_frame = next_frame.transpose(2, 0, 1).astype(np.uint8)  # Channel-first
         done = terminated or truncated
 
         if self.clip_reward:
@@ -628,10 +628,15 @@ class EfficientDQAgent(DQAgent):
         # we store the current frame, then assign next_frame to frame for the next step
         self.replay_buffer.push(frame, action, clipped_reward, done)
 
+        if (
+            len(self.replay_buffer) % 1000 == 0
+            and len(self.replay_buffer) > 0
+            and not len(self.replay_buffer) == self.replay_buffer.max_size
+        ):
+            self.replay_buffer.log_memory_usage(self.logger)
+
         # 3. Update state stack
-        next_frame_tensor = (
-            torch.from_numpy(next_frame).to(torch.uint8).permute(2, 0, 1)
-        )
+        next_frame_tensor = torch.from_numpy(next_frame).to(torch.uint8)
         next_state_stack = torch.cat([state_stack[3:], next_frame_tensor], dim=0)
 
         # TODO: implement log memory usage for the efficient buffer, similar to the original buffer
@@ -644,3 +649,16 @@ class EfficientDQAgent(DQAgent):
         self.epsilon = max(self.epsilon_min, self.epsilon - self.epsilon_decay)
 
         return next_frame, next_state_stack, done, reward
+
+    def _log_buffer_memory(self):
+        """
+        Log expected replay buffer memory usage for the efficient buffer.
+        Efficient buffer stores single frames and stacks them on-the-fly, so the memory
+        usage should be calculated based on the number of frames, not the stacked states.
+        """
+        buffer_size = self.replay_buffer.max_size
+        bytes_per_frame = self.frame_size * self.frame_size * 3  # RGB channels
+        total_memory = buffer_size * bytes_per_frame
+        self.logger.info(
+            f"Expected replay buffer memory usage: {total_memory / (1024 ** 2):.2f} MB"
+        )
