@@ -25,7 +25,7 @@ agent:
   
   env:
     _target_: gymnasium.make
-    id: "ALE/MsPacman-v5"
+    id: "ALE/MsPacman-v5" # Update with your desired Atari environment
     frameskip: 1
     repeat_action_probability: 0.25
     
@@ -79,7 +79,7 @@ agent:
   checkpoint_dir: ${paths.checkpoint_dir}
   run_dir: ${paths.run_dir}
   
-  num_episodes: 768
+  num_episodes: 2048
   batch_size: 32
   min_experiences: 16000
   epsilon_start: 1.0

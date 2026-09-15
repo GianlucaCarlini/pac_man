@@ -3,6 +3,7 @@ DQN Agent implementation for Pac-Man training.
 """
 
 from cmath import tau
+import collections
 from pyexpat import model
 
 import torch
@@ -59,6 +60,8 @@ class DQAgent:
         load_checkpoint_path=None,
     ):
 
+        self.env_name = env.spec.id
+
         env = AtariPreprocessing(
             env,
             frame_skip=4,
@@ -66,7 +69,7 @@ class DQAgent:
             scale_obs=False,
             screen_size=128,
             grayscale_newaxis=False,
-            terminal_on_life_loss=False,
+            terminal_on_life_loss=True,
         )
         self.env = env
         self.replay_buffer = replay_buffer
@@ -165,6 +168,71 @@ class DQAgent:
         self.writer.file_writer.add_summary(ssi)
         self.writer.file_writer.add_summary(sei)
 
+    def _make_eval_env(self):
+        env = gym.make(self.env_name, frameskip=1, repeat_action_probability=0.)
+        return AtariPreprocessing(
+            env,
+            frame_skip=4,
+            grayscale_obs=False,
+            scale_obs=False,
+            screen_size=128,
+            grayscale_newaxis=False,
+            terminal_on_life_loss=True,
+        )
+
+    def record_evaluation(self, episode_num, seed=42, save_dir="./eval_replays"):
+        eval_env = self._make_eval_env()
+        state, info = eval_env.reset(seed=seed)
+
+        if self.env_name.split("/")[-1] == "Breakout-v5":
+            # For Breakout, we need to press the FIRE button to start the game
+            state, reward, terminated, truncated, info = eval_env.step(1)  # FIRE action
+            if terminated or truncated:
+                state, info = eval_env.reset(seed=seed)
+
+        num_channels = state.shape[2]  # Assuming state shape is (H, W, C)
+        
+        # Buffer manuale locale per ricostruire lo stack di 4 frame
+        state_tensor = torch.from_numpy(state).to(torch.uint8).permute(2, 0, 1)
+        state_stack = state_tensor.repeat(self.frame_stack, 1, 1)
+
+        target_dir = os.path.join(self.run_dir, save_dir, self.env_name.split("/")[-1])
+        os.makedirs(target_dir, exist_ok=True)
+        
+        actions = []
+        done = False
+        total_reward = 0
+        
+        while not done:
+
+            # select the action deterministically for evaluation
+            action = self._choose_action(state_stack, epsilon=0.0)
+            actions.append(int(action))
+            
+            next_state, reward, terminated, truncated, info = eval_env.step(action)
+            total_reward += reward
+            done = terminated or truncated
+
+            next_state = torch.from_numpy(next_state).to(torch.uint8).permute(2, 0, 1)
+
+            # Update the state stack
+            state_stack = torch.cat([state_stack[num_channels:], next_state], dim=0)
+            
+        eval_env.close()
+        
+        # Salvataggio del payload JSON
+        payload = {
+            "episode": episode_num,
+            "seed": seed,
+            "reward": float(total_reward),
+            "actions": actions
+        }
+        
+        with open(f"{target_dir}/eval_episode_{episode_num}.json", "w") as f:
+            json.dump(payload, f)
+            
+        print(f"[Eval @ Step {episode_num}] Episode completed | Reward: {total_reward} | Actions recorded: {len(actions)}")
+
     def train(self):
         """
         Main training loop.
@@ -248,6 +316,12 @@ class DQAgent:
         state, _ = self.env.reset()
         done = False
 
+        if self.env_name.split("/")[-1] == "Breakout-v5":
+            # For Breakout, we need to press the FIRE button to start the game
+            state, reward, terminated, truncated, info = self.env.step(1)  # FIRE action
+            if terminated or truncated:
+                state, _ = self.env.reset()
+
         # 2. Convert to PyTorch tensor uint8
         state_tensor = torch.from_numpy(state).to(torch.uint8)
 
@@ -272,6 +346,10 @@ class DQAgent:
             f"Episode {episode + 1} finished with reward: {episode_reward}, "
             f"epsilon: {self.epsilon:.4f}"
         )
+
+        # every 10 episodes, run a record_evaluation to save a replay of the agent's performance
+        if (episode + 1) % 10 == 0:
+            self.record_evaluation(episode + 1, seed=42, save_dir="./eval_replays")
 
         # Log to TensorBoard
         self.writer.add_scalar("Reward/episode", episode_reward, episode + 1)
@@ -584,6 +662,10 @@ class EfficientDQAgent(DQAgent):
 
         self.episode_rewards.append(episode_reward)
         self.epsilons.append(self.epsilon)
+
+        # every 10 episodes, run a record_evaluation to save a replay of the agent's performance
+        if (episode + 1) % 10 == 0:
+            self.record_evaluation(episode + 1, seed=42, save_dir="./eval_replays")
 
         self.logger.info(
             f"Episode {episode + 1} finished with reward: {episode_reward}, "

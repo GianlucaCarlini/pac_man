@@ -8,7 +8,7 @@
 #SBATCH --gres=gpu:1                   # Number of GPUs (set to 0 for CPU-only)
 #SBATCH --mem=64G                      # Total memory (RAM) - increased to avoid OOM
 #SBATCH --qos=normal                # Quality of Service (QoS)
-#SBATCH --time=08:30:00                # Time limit (HH:MM:SS)
+#SBATCH --time=12:30:00                # Time limit (HH:MM:SS)
 #SBATCH --output=slurm_logs/slurm_%j.out     # Standard output log (%j = job ID)
 #SBATCH --error=slurm_logs/slurm_%j.err      # Error log (%j = job ID)
 

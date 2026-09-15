@@ -28,6 +28,24 @@ def get_next_run_number(base_dir):
             continue
     return max(numbers) + 1 if numbers else 1
 
+def record_evaluation_episode(env_name, model, seed=42):
+    # Usa lo stesso seed per garantire il determinismo
+    env = gym.make(env_name)
+    obs, info = env.reset(seed=seed)
+    
+    actions = []
+    done = False
+    
+    while not done:
+        # Seleziona l'azione in modo DETERMINISTICO (niente esplorazione random)
+        action = model.get_action(obs, deterministic=True) 
+        actions.append(int(action))
+        
+        obs, reward, terminated, truncated, info = env.step(action)
+        done = terminated or truncated
+        
+    env.close()
+    return {"seed": seed, "actions": actions}
 
 def pre_process_frame(
     frame,
@@ -130,10 +148,6 @@ class ReplayBuffer:
 
     def __len__(self):
         return len(self.buffer)
-
-
-import numpy as np
-import torch
 
 
 class EfficientRGBReplayBuffer:
